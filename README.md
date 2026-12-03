@@ -4,6 +4,7 @@ AWS-LC を静的リンクしたビルド済み Erlang/OTP をインストール�
 
 - ビルド済みの tar.gz をダウンロードして展開するだけです
 - dialyzer のベース PLT もダウンロードして `~/.cache/rebar3` に配置します (無効にするには `--no-plt` または `use-plt: "false"` を指定します)
+- AWS-LC の PQC (ML-KEM / ML-DSA) 対応ビルドを `pqc: "true"` または `--pqc` で選べます
 - 利用できるバージョンは [versions/builds.tsv](versions/builds.tsv) にあります
 
 ## GitHub Actions で使う
@@ -34,6 +35,26 @@ AWS-LC を静的リンクしたビルド済み Erlang/OTP をインストール�
 - dialyzer のベース PLT は正式版のものを使います。デバッグ版だけの PLT はありません
 - Linux のデバッグ版は systemtap、macOS のデバッグ版は dtrace のプローブを含みます。`stap` や `dtrace` コマンド自体は入れません
 
+### PQC 対応ビルド
+
+AWS-LC の PQC (ML-KEM / ML-DSA) を有効にしたビルドを使うときは `pqc` を足します。
+
+```yaml
+- uses: shiguredo/setup-erlang@main
+  with:
+    otp-version: "29.1.3"
+    aws-lc-version: "v5.15.0"
+    pqc: "true"
+```
+
+- `pqc` は文字列です。`"true"` のときだけ PQC 対応ビルドを入れます。省略時とそれ以外の値は通常のビルドです
+- PQC 対応ビルドは [shiguredo/otp](https://github.com/shiguredo/otp) の `aws-lc-pqc-OTP-*` タグから作ります
+- GitHub Release のタグは `otp-<otp-version>-aws-lc-<aws-lc-version>-pqc` です
+- インストール先のディレクトリ名の末尾は `-pqc` です (デバッグ版は `-pqc-debug`)
+- `crypto:supports(kems)` に `mlkem512` / `mlkem768` / `mlkem1024`、`crypto:supports(public_keys)` に `mldsa44` / `mldsa65` / `mldsa87` が入ります
+- `debug: "true"` と組み合わせられます
+- PQC 対応ビルドは試験的な位置づけです。FIPS モードと全プラットフォームでの検証はまだ行っていません
+
 ### キャッシュと dialyzer のベース PLT
 
 ```yaml
@@ -63,6 +84,7 @@ AWS-LC を静的リンクしたビルド済み Erlang/OTP をインストール�
 - `erlang-root-dir`: Erlang/OTP のインストールディレクトリ
 - `plt-path`: dialyzer のベース PLT のパス (`use-plt` が有効な場合のみファイルが存在します)
 - `debug`: デバッグ版を入れたとき `"true"`
+- `pqc`: PQC 対応ビルドを入れたとき `"true"`
 
 ## Ubuntu / macOS で使う
 
@@ -84,6 +106,9 @@ $ curl -fsSL https://raw.githubusercontent.com/shiguredo/setup-erlang/main/scrip
 
 # デバッグ版をインストールする
 $ curl -fsSL https://raw.githubusercontent.com/shiguredo/setup-erlang/main/scripts/install.sh | bash -s -- --debug 29.1.2 v5.12.0
+
+# PQC 対応ビルドをインストールする
+$ curl -fsSL https://raw.githubusercontent.com/shiguredo/setup-erlang/main/scripts/install.sh | bash -s -- --pqc 29.1.3 v5.15.0
 ```
 
 インストールの最後に表示される `export PATH` をシェルの設定ファイルに追加すると `erl` が使えるようになります。
@@ -123,6 +148,7 @@ $ bash setup-erlang.sh use 29.1.2 v5.12.0
 - `--root` / `SETUP_ERLANG_ROOT`: インストール先
 - `--no-plt` / `INPUT_USE_PLT`: dialyzer のベース PLT をインストールしません
 - `--debug` / `INPUT_DEBUG`: `"true"` のときデバッグ版をインストールします。`use` と `list` でも同じ指定でデバッグ版を選びます
+- `--pqc` / `INPUT_PQC`: `"true"` のとき PQC 対応ビルドをインストールします。`use` と `list` でも同じ指定で PQC 対応ビルドを選びます
 - `SETUP_ERLANG_MANIFEST`: マニフェストファイルを直接指定します
 - `SETUP_ERLANG_MANIFEST_URL`: マニフェストの URL を指定します (既定は `raw.githubusercontent.com/shiguredo/setup-erlang/main/versions/builds.tsv`)
 - `SETUP_ERLANG_MANIFEST_REF`: マニフェストを取得する ref を指定します (既定は `main`)
@@ -143,6 +169,8 @@ $ bash setup-erlang.sh use 29.1.2 v5.12.0
 ## ビルドオプション
 
 正式版とデバッグ版は、同じ [shiguredo/otp](https://github.com/shiguredo/otp) の `aws-lc-OTP-*` タグから作ります。アプリケーション構成は同じです。`wx` を使う `observer`、`debugger`、`et` はどちらにも入れません。
+
+PQC 対応ビルドは `aws-lc-pqc-OTP-*` タグから作り、ML-KEM と ML-DSA を有効にします。ビルドオプションとアプリケーション構成は正式版と同じです。
 
 正式版の configure は [docker-erlang-otp](https://github.com/shiguredo/docker-erlang-otp) と同じです。
 
@@ -193,6 +221,7 @@ $ bash setup-erlang.sh use 29.1.2 v5.12.0
 
 - [AWS-LC](https://github.com/aws/aws-lc) を静的リンクした Erlang/OTP を提供しています
 - [shiguredo/otp](https://github.com/shiguredo/otp) の `aws-lc-OTP-*` タグからビルドしています
+- PQC 対応ビルドは [shiguredo/otp](https://github.com/shiguredo/otp) の `aws-lc-pqc-OTP-*` タグからビルドしています
 - 正式版のビルドオプションは [docker-erlang-otp](https://github.com/shiguredo/docker-erlang-otp) と同じです。デバッグ版の追加分は「ビルドオプション」にあります
 
 ## 管理ポリシー

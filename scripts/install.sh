@@ -22,6 +22,9 @@
 #   <otp>-aws-lc-<aws-lc>-debug になる。デバッグ版のベース PLT は正式版と
 #   同じファイルを使う。
 #
+#   INPUT_PQC が "true" のときは AWS-LC PQC 対応ビルドを入れる。インストール先は
+#   <otp>-aws-lc-<aws-lc>-pqc になる (デバッグ版は -pqc-debug)。
+#
 # マニフェスト (versions/builds.tsv) は、リポジトリ内で実行した場合はその
 # チェックアウトのものを使い、それ以外は GitHub からダウンロードして
 # ${XDG_CACHE_HOME:-$HOME/.cache}/setup-erlang/manifest.tsv にキャッシュする。
@@ -79,6 +82,7 @@ Options:
   --root DIR                Install root (default: ${XDG_DATA_HOME:-$HOME/.local/share}/setup-erlang)
   --no-plt                  Do not install the dialyzer base PLT
   --debug                   Install the debug build (lock counter, frame pointers, extra microstate accounting, dynamic trace)
+  --pqc                     Install the PQC build (ML-KEM and ML-DSA support)
   -h, --help                Show this help
 
 Environment:
@@ -87,6 +91,7 @@ Environment:
   INPUT_OTP_TARGET          Same as --target
   INPUT_USE_PLT             "false" disables the base PLT
   INPUT_DEBUG               "true" installs the debug build
+  INPUT_PQC                 "true" installs the PQC build
   SETUP_ERLANG_ROOT         Same as --root
   SETUP_ERLANG_MANIFEST     Manifest file to use instead of the built-in one
   SETUP_ERLANG_MANIFEST_URL Manifest URL (default: raw.githubusercontent.com)
@@ -97,6 +102,7 @@ Examples:
   curl -fsSL .../install.sh | bash -s -- 29.1.2
   curl -fsSL .../install.sh | bash -s -- list
   install.sh use 29.1.2 v5.12.0
+  install.sh --pqc 29.1.2 v5.12.0
 USAGE
 }
 
@@ -210,6 +216,7 @@ emit_outputs() {
     set_output install_root "${INSTALL_ROOT}"
     set_output plt_path "${PLT_PATH}"
     set_output debug "$(debug_wanted)"
+    set_output pqc "$(pqc_wanted)"
 }
 
 detect_target() {
@@ -274,10 +281,28 @@ debug_wanted() {
     fi
 }
 
+# マニフェストの pqc 列が true の行だけを PQC 対応ビルドとして扱う。列が無い行は通常版
+pqc_wanted() {
+    if [[ "${INPUT_PQC:-false}" == "true" ]]; then
+        printf 'true\n'
+    else
+        printf 'false\n'
+    fi
+}
+
+pqc_label() {
+    if [[ "$(pqc_wanted)" == "true" ]]; then
+        printf ' (PQC)'
+    fi
+}
+
 version_dir_name() {
     local otp_version="$1"
     local aws_lc_version="$2"
     local name="${otp_version}-aws-lc-${aws_lc_version}"
+    if [[ "$(pqc_wanted)" == "true" ]]; then
+        name="${name}-pqc"
+    fi
     if [[ "$(debug_wanted)" == "true" ]]; then
         name="${name}-debug"
     fi
@@ -287,9 +312,10 @@ version_dir_name() {
 available_otp_versions() {
     local file="$1"
     manifest_rows "${file}" |
-        awk -F'\t' -v want_debug="$(debug_wanted)" '
+        awk -F'\t' -v want_debug="$(debug_wanted)" -v want_pqc="$(pqc_wanted)" '
             function row_debug() { return (NF >= 9 && $9 == "true") ? "true" : "false" }
-            NF >= 6 && row_debug() == want_debug { print $1 }
+            function row_pqc() { return (NF >= 10 && $10 == "true") ? "true" : "false" }
+            NF >= 6 && row_debug() == want_debug && row_pqc() == want_pqc { print $1 }
         ' |
         sort -u | tr '\n' ' '
 }
@@ -299,9 +325,12 @@ available_aws_lc_versions() {
     local otp_version="$2"
     local target="${3:-}"
     manifest_rows "${file}" |
-        awk -F'\t' -v otp="${otp_version}" -v target="${target}" -v want_debug="$(debug_wanted)" '
+        awk -F'\t' -v otp="${otp_version}" -v target="${target}" -v want_debug="$(debug_wanted)" \
+            -v want_pqc="$(pqc_wanted)" '
             function row_debug() { return (NF >= 9 && $9 == "true") ? "true" : "false" }
-            NF >= 6 && $1 == otp && (target == "" || $3 == target) && row_debug() == want_debug { print $2 }
+            function row_pqc() { return (NF >= 10 && $10 == "true") ? "true" : "false" }
+            NF >= 6 && $1 == otp && (target == "" || $3 == target) &&
+                row_debug() == want_debug && row_pqc() == want_pqc { print $2 }
         ' |
         sort -u | tr '\n' ' '
 }
@@ -311,9 +340,12 @@ available_targets() {
     local otp_version="$2"
     local aws_lc_version="$3"
     manifest_rows "${file}" |
-        awk -F'\t' -v otp="${otp_version}" -v aws_lc="${aws_lc_version}" -v want_debug="$(debug_wanted)" '
+        awk -F'\t' -v otp="${otp_version}" -v aws_lc="${aws_lc_version}" -v want_debug="$(debug_wanted)" \
+            -v want_pqc="$(pqc_wanted)" '
             function row_debug() { return (NF >= 9 && $9 == "true") ? "true" : "false" }
-            NF >= 6 && $1 == otp && $2 == aws_lc && row_debug() == want_debug { print $3 }
+            function row_pqc() { return (NF >= 10 && $10 == "true") ? "true" : "false" }
+            NF >= 6 && $1 == otp && $2 == aws_lc && row_debug() == want_debug &&
+                row_pqc() == want_pqc { print $3 }
         ' |
         sort -u | tr '\n' ' '
 }
@@ -325,9 +357,10 @@ select_otp_version() {
     local requested="$3"
     if [[ "${requested}" == "latest" ]]; then
         manifest_rows "${file}" |
-            awk -F'\t' -v target="${target}" -v want_debug="$(debug_wanted)" '
+            awk -F'\t' -v target="${target}" -v want_debug="$(debug_wanted)" -v want_pqc="$(pqc_wanted)" '
                 function row_debug() { return (NF >= 9 && $9 == "true") ? "true" : "false" }
-                NF >= 6 && $3 == target && row_debug() == want_debug {
+                function row_pqc() { return (NF >= 10 && $10 == "true") ? "true" : "false" }
+                NF >= 6 && $3 == target && row_debug() == want_debug && row_pqc() == want_pqc {
                     found = $1
                 }
                 END {
@@ -336,9 +369,10 @@ select_otp_version() {
         return
     fi
     manifest_rows "${file}" |
-        awk -F'\t' -v req="${requested}" -v want_debug="$(debug_wanted)" '
+        awk -F'\t' -v req="${requested}" -v want_debug="$(debug_wanted)" -v want_pqc="$(pqc_wanted)" '
             function row_debug() { return (NF >= 9 && $9 == "true") ? "true" : "false" }
-            NF >= 6 && $1 == req && row_debug() == want_debug {
+            function row_pqc() { return (NF >= 10 && $10 == "true") ? "true" : "false" }
+            NF >= 6 && $1 == req && row_debug() == want_debug && row_pqc() == want_pqc {
                 found = $1
             }
             END {
@@ -354,9 +388,12 @@ select_aws_lc_version() {
     local requested="$4"
     if [[ -z "${requested}" || "${requested}" == "latest" ]]; then
         manifest_rows "${file}" |
-            awk -F'\t' -v otp="${otp_version}" -v target="${target}" -v want_debug="$(debug_wanted)" '
+            awk -F'\t' -v otp="${otp_version}" -v target="${target}" -v want_debug="$(debug_wanted)" \
+                -v want_pqc="$(pqc_wanted)" '
                 function row_debug() { return (NF >= 9 && $9 == "true") ? "true" : "false" }
-                NF >= 6 && $1 == otp && $3 == target && row_debug() == want_debug {
+                function row_pqc() { return (NF >= 10 && $10 == "true") ? "true" : "false" }
+                NF >= 6 && $1 == otp && $3 == target && row_debug() == want_debug &&
+                    row_pqc() == want_pqc {
                     found = $2
                 }
                 END {
@@ -365,9 +402,12 @@ select_aws_lc_version() {
         return
     fi
     manifest_rows "${file}" |
-        awk -F'\t' -v otp="${otp_version}" -v target="${target}" -v req="${requested}" -v want_debug="$(debug_wanted)" '
+        awk -F'\t' -v otp="${otp_version}" -v target="${target}" -v req="${requested}" \
+            -v want_debug="$(debug_wanted)" -v want_pqc="$(pqc_wanted)" '
             function row_debug() { return (NF >= 9 && $9 == "true") ? "true" : "false" }
+            function row_pqc() { return (NF >= 10 && $10 == "true") ? "true" : "false" }
             NF >= 6 && $1 == otp && $3 == target && row_debug() == want_debug &&
+                row_pqc() == want_pqc &&
                 (req == "" || $2 == req || $2 == "v" req || substr($2, 2) == req) {
                 found = $2
             }
@@ -385,9 +425,11 @@ select_row() {
     rows="$(
         manifest_rows "${file}" |
             awk -F'\t' -v otp="${otp_version}" -v aws_lc="${aws_lc_version}" -v target="${target}" \
-                -v want_debug="$(debug_wanted)" '
+                -v want_debug="$(debug_wanted)" -v want_pqc="$(pqc_wanted)" '
                 function row_debug() { return (NF >= 9 && $9 == "true") ? "true" : "false" }
-                NF >= 6 && $1 == otp && $2 == aws_lc && $3 == target && row_debug() == want_debug
+                function row_pqc() { return (NF >= 10 && $10 == "true") ? "true" : "false" }
+                NF >= 6 && $1 == otp && $2 == aws_lc && $3 == target && row_debug() == want_debug &&
+                    row_pqc() == want_pqc
             '
     )"
     [[ "$(printf '%s\n' "${rows}" | grep -c .)" == "1" ]] || return 1
@@ -470,6 +512,9 @@ resolve_versions() {
         die "no PLT asset is registered for Erlang/OTP ${OTP_VERSION_RESOLVED} + AWS-LC ${AWS_LC_VERSION_RESOLVED} on ${TARGET}; run the Build Erlang/OTP workflow with plt_only to add one"
     fi
     RELEASE_TAG="otp-${OTP_VERSION_RESOLVED}-aws-lc-${AWS_LC_VERSION_RESOLVED}"
+    if [[ "$(pqc_wanted)" == "true" ]]; then
+        RELEASE_TAG="${RELEASE_TAG}-pqc"
+    fi
     DOWNLOAD_URL="${RELEASE_BASE_URL}/${RELEASE_TAG}/${ASSET}"
     PLT_URL="${RELEASE_BASE_URL}/${RELEASE_TAG}/${PLT_ASSET}"
     INSTALL_ROOT="$(install_root_for "${OTP_VERSION_RESOLVED}" "${AWS_LC_VERSION_RESOLVED}")"
@@ -552,6 +597,22 @@ glibc ${GLIBC_REQUIRED_MAJOR}.${GLIBC_REQUIRED_MINOR} or newer is required (Ubun
         *) die "crypto is not linked against AWS-LC: ${output}" ;;
     esac
     printf 'setup-erlang: crypto backend is %s\n' "${output}"
+
+    if [[ "$(pqc_wanted)" == "true" ]]; then
+        local pqc_output
+        if ! pqc_output="$(
+            "${erl_bin}" -noshell -eval '
+                {ok, _} = application:ensure_all_started(crypto),
+                Kems = crypto:supports(kems),
+                Pks = crypto:supports(public_keys),
+                [true = lists:member(Alg, Kems) || Alg <- [mlkem512, mlkem768, mlkem1024]],
+                [true = lists:member(Alg, Pks) || Alg <- [mldsa44, mldsa65, mldsa87]],
+                halt().' 2>&1
+        )"; then
+            die "the PQC build does not provide ML-KEM and ML-DSA: ${pqc_output}"
+        fi
+        printf 'setup-erlang: ML-KEM and ML-DSA are available\n'
+    fi
 }
 
 verify_plt() {
@@ -720,10 +781,14 @@ list_command() {
     manifest_rows "${manifest}" |
         awk -F'\t' -v target="${TARGET}" '
             function row_debug() { return (NF >= 9 && $9 == "true") ? "true" : "false" }
+            function row_pqc() { return (NF >= 10 && $10 == "true") ? "true" : "false" }
             NF >= 6 && $3 == target {
                 label = $1
+                if (row_pqc() == "true") {
+                    label = label " pqc"
+                }
                 if (row_debug() == "true") {
-                    label = $1 " debug"
+                    label = label " debug"
                 }
                 if (!(label in seen)) {
                     seen[label] = 1
@@ -756,9 +821,14 @@ use_command() {
     if [[ "$(debug_wanted)" == "true" ]]; then
         suffix="-debug"
     fi
+    local variant_suffix=""
+    if [[ "$(pqc_wanted)" == "true" ]]; then
+        variant_suffix="-pqc"
+    fi
     if [[ -n "${USE_AWS_LC_VERSION}" ]]; then
         local name
-        for name in "${USE_VERSION}-aws-lc-${USE_AWS_LC_VERSION}${suffix}" "${USE_VERSION}-aws-lc-v${USE_AWS_LC_VERSION}${suffix}"; do
+        for name in "${USE_VERSION}-aws-lc-${USE_AWS_LC_VERSION}${variant_suffix}${suffix}" \
+            "${USE_VERSION}-aws-lc-v${USE_AWS_LC_VERSION}${variant_suffix}${suffix}"; do
             if [[ -d "${base}/${name}" ]]; then
                 candidate="${name}"
                 break
@@ -768,17 +838,25 @@ use_command() {
         local matches=()
         local dir
         local name
+        local name_without_debug
         for dir in "${base}/${USE_VERSION}-aws-lc-"*; do
             [[ -d "${dir}" && ! -L "${dir}" ]] || continue
             name="$(basename "${dir}")"
+            name_without_debug="${name}"
             case "${name}" in
                 *-debug)
                     [[ "${suffix}" == "-debug" ]] || continue
+                    name_without_debug="${name%-debug}"
                     ;;
                 *)
                     [[ "${suffix}" == "" ]] || continue
                     ;;
             esac
+            if [[ "${variant_suffix}" == "-pqc" ]]; then
+                [[ "${name_without_debug}" == *-pqc ]] || continue
+            else
+                [[ "${name_without_debug}" != *-pqc ]] || continue
+            fi
             matches+=("${name}")
         done
         if (( ${#matches[@]} == 1 )); then
@@ -801,16 +879,16 @@ use_command() {
 resolve_command() {
     resolve_versions
     emit_outputs stdout
-    printf 'setup-erlang: resolved Erlang/OTP %s with AWS-LC %s for %s (source %s)\n' \
-        "${OTP_VERSION_RESOLVED}" "${AWS_LC_VERSION_RESOLVED}" "${TARGET}" "${SOURCE_REF}"
+    printf 'setup-erlang: resolved Erlang/OTP %s with AWS-LC %s%s for %s (source %s)\n' \
+        "${OTP_VERSION_RESOLVED}" "${AWS_LC_VERSION_RESOLVED}" "$(pqc_label)" "${TARGET}" "${SOURCE_REF}"
 }
 
 install_command() {
     check_linux_glibc
     resolve_versions
     if [[ -f "${INSTALL_ROOT}/.setup-erlang-complete" ]]; then
-        printf 'setup-erlang: Erlang/OTP %s with AWS-LC %s is already installed at %s\n' \
-            "${OTP_VERSION_RESOLVED}" "${AWS_LC_VERSION_RESOLVED}" "${INSTALL_ROOT}"
+        printf 'setup-erlang: Erlang/OTP %s with AWS-LC %s%s is already installed at %s\n' \
+            "${OTP_VERSION_RESOLVED}" "${AWS_LC_VERSION_RESOLVED}" "$(pqc_label)" "${INSTALL_ROOT}"
     else
         install_archive
     fi
@@ -820,8 +898,8 @@ install_command() {
         install_plt
     fi
     emit_outputs
-    printf 'setup-erlang: installed Erlang/OTP %s with AWS-LC %s at %s\n' \
-        "${OTP_VERSION_RESOLVED}" "${AWS_LC_VERSION_RESOLVED}" "${INSTALL_ROOT}"
+    printf 'setup-erlang: installed Erlang/OTP %s with AWS-LC %s%s at %s\n' \
+        "${OTP_VERSION_RESOLVED}" "${AWS_LC_VERSION_RESOLVED}" "$(pqc_label)" "${INSTALL_ROOT}"
     if [[ "${ACTION_MODE}" == "false" ]]; then
         update_current_link
         print_path_hint "$(current_link)/bin"
@@ -884,6 +962,10 @@ parse_args() {
                 ;;
             --debug)
                 INPUT_DEBUG=true
+                shift
+                ;;
+            --pqc)
+                INPUT_PQC=true
                 shift
                 ;;
             --)

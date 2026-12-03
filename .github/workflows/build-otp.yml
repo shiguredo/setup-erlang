@@ -37,6 +37,14 @@ on:
         required: false
         default: false
         type: boolean
+      pqc:
+        description: >
+          Build the AWS-LC PQC variant (ML-KEM and ML-DSA) from the
+          aws-lc-pqc-OTP-<otp_version> tag. The variant uses a separate GitHub
+          Release tag and is registered in versions/builds.tsv with pqc=true
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -111,11 +119,13 @@ jobs:
           OTP_VERSION: ${{ inputs.otp_version }}
           AWS_LC_VERSION: ${{ inputs.aws_lc_version }}
           TARGET: ${{ matrix.target }}
+          PQC: ${{ inputs.pqc && 'true' || 'false' }}
         run: |
           set -euo pipefail
-          if ! awk -F'\t' -v otp="${OTP_VERSION}" -v aws_lc="${AWS_LC_VERSION}" -v target="${TARGET}" '
+          if ! awk -F'\t' -v otp="${OTP_VERSION}" -v aws_lc="${AWS_LC_VERSION}" -v target="${TARGET}" -v pqc="${PQC}" '
             function row_debug() { return (NF >= 9 && $9 == "true") ? "true" : "false" }
-            NF >= 8 && $1 == otp && $2 == aws_lc && $3 == target && row_debug() == "false" && $7 != "" {
+            function row_pqc() { return (NF >= 10 && $10 == "true") ? "true" : "false" }
+            NF >= 8 && $1 == otp && $2 == aws_lc && $3 == target && row_debug() == "false" && row_pqc() == pqc && $7 != "" {
               found = 1
             }
             END { exit !found }
@@ -131,6 +141,7 @@ jobs:
           SOURCE_REPOSITORY: ${{ inputs.source_repository }}
           TARGET: ${{ matrix.target }}
           DEBUG: ${{ inputs.debug && 'true' || 'false' }}
+          PQC: ${{ inputs.pqc && 'true' || 'false' }}
           WORK_DIR: ${{ runner.temp }}/setup-erlang-work
           OUTPUT_DIR: ${{ runner.temp }}/setup-erlang-out
         run: ./build/build.sh
@@ -167,9 +178,13 @@ jobs:
           OTP_VERSION: ${{ inputs.otp_version }}
           AWS_LC_VERSION: ${{ inputs.aws_lc_version }}
           TARGET: ${{ matrix.target }}
+          PQC: ${{ inputs.pqc && 'true' || 'false' }}
         run: |
           set -euo pipefail
           release_tag="otp-${OTP_VERSION}-aws-lc-${AWS_LC_VERSION}"
+          if [[ "${PQC}" == "true" ]]; then
+            release_tag="${release_tag}-pqc"
+          fi
           mkdir -p work/erlang
           gh release download "${release_tag}" --pattern "otp-${TARGET}.tar.gz" --dir work
           tar -xzf "work/otp-${TARGET}.tar.gz" -C work/erlang
@@ -214,9 +229,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           OTP_VERSION: ${{ inputs.otp_version }}
           AWS_LC_VERSION: ${{ inputs.aws_lc_version }}
+          PQC: ${{ inputs.pqc && 'true' || 'false' }}
         run: |
           set -euo pipefail
           release_tag="otp-${OTP_VERSION}-aws-lc-${AWS_LC_VERSION}"
+          if [[ "${PQC}" == "true" ]]; then
+            release_tag="${release_tag}-pqc"
+          fi
           gh release download "${release_tag}" --pattern "otp-*.tar.gz" --dir artifacts
 
       - name: Create release
@@ -226,9 +245,13 @@ jobs:
           AWS_LC_VERSION: ${{ inputs.aws_lc_version }}
           PLT_ONLY: ${{ inputs.plt_only }}
           DEBUG: ${{ inputs.debug && 'true' || 'false' }}
+          PQC: ${{ inputs.pqc && 'true' || 'false' }}
         run: |
           set -euo pipefail
           release_tag="otp-${OTP_VERSION}-aws-lc-${AWS_LC_VERSION}"
+          if [[ "${PQC}" == "true" ]]; then
+            release_tag="${release_tag}-pqc"
+          fi
           cd artifacts
           files=()
           if [[ "${DEBUG}" == "true" ]]; then
@@ -269,6 +292,11 @@ jobs:
             exit 1
           fi
           notes="Prebuilt Erlang/OTP ${OTP_VERSION} with AWS-LC ${AWS_LC_VERSION}."
+          release_title="Erlang/OTP ${OTP_VERSION} with AWS-LC ${AWS_LC_VERSION}"
+          if [[ "${PQC}" == "true" ]]; then
+            notes="${notes} Includes PQC support (ML-KEM and ML-DSA)."
+            release_title="${release_title} (PQC)"
+          fi
           if [[ "${DEBUG}" == "true" ]]; then
             notes="${notes} Includes the debug build."
           fi
@@ -279,9 +307,13 @@ jobs:
               gh release edit "${release_tag}" --notes "${notes}"
             fi
           else
+            prerelease_args=()
+            if [[ "${PQC}" == "true" ]]; then
+              prerelease_args+=(--prerelease)
+            fi
             gh release create "${release_tag}" "${files[@]}" "${upload_dir}/SHA256SUMS" \
-              --title "Erlang/OTP ${OTP_VERSION} with AWS-LC ${AWS_LC_VERSION}" \
-              --notes "${notes}"
+              --title "${release_title}" \
+              --notes "${notes}" "${prerelease_args[@]}"
           fi
 
       - name: Update manifest
@@ -292,6 +324,7 @@ jobs:
           SOURCE_REPOSITORY: ${{ inputs.source_repository }}
           PLT_ONLY: ${{ inputs.plt_only }}
           DEBUG: ${{ inputs.debug && 'true' || 'false' }}
+          PQC: ${{ inputs.pqc && 'true' || 'false' }}
         run: |
           ./build/update-manifest.sh
 
@@ -301,6 +334,13 @@ jobs:
           else
             if [[ "${PLT_ONLY}" == "true" ]]; then
               message="Erlang/OTP ${OTP_VERSION} と AWS-LC ${AWS_LC_VERSION} のベース PLT を追加する"
+              if [[ "${PQC}" == "true" ]]; then
+                message="Erlang/OTP ${OTP_VERSION} と AWS-LC ${AWS_LC_VERSION} の PQC 対応ベース PLT を追加する"
+              fi
+            elif [[ "${PQC}" == "true" && "${DEBUG}" == "true" ]]; then
+              message="Erlang/OTP ${OTP_VERSION} と AWS-LC ${AWS_LC_VERSION} の PQC 対応デバッグ版バイナリを追加する"
+            elif [[ "${PQC}" == "true" ]]; then
+              message="Erlang/OTP ${OTP_VERSION} と AWS-LC ${AWS_LC_VERSION} の PQC 対応バイナリを追加する"
             elif [[ "${DEBUG}" == "true" ]]; then
               message="Erlang/OTP ${OTP_VERSION} と AWS-LC ${AWS_LC_VERSION} のデバッグ版バイナリを追加する"
             else
@@ -325,3 +365,4 @@ jobs:
     with:
       otp_version: ${{ inputs.otp_version }}
       aws_lc_version: ${{ inputs.aws_lc_version }}
+      pqc: ${{ inputs.pqc }}

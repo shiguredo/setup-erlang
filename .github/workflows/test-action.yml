@@ -15,6 +15,11 @@ on:
         description: AWS-LC version to test (defaults to the latest registered version)
         required: false
         type: string
+      pqc:
+        description: Test the PQC variant (ML-KEM and ML-DSA)
+        required: false
+        default: false
+        type: boolean
   workflow_call:
     inputs:
       otp_version:
@@ -25,6 +30,11 @@ on:
         description: AWS-LC version to test (defaults to the latest registered version)
         required: false
         type: string
+      pqc:
+        description: Test the PQC variant (ML-KEM and ML-DSA)
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -50,22 +60,36 @@ jobs:
         env:
           INPUT_OTP_VERSION: ${{ inputs.otp_version }}
           INPUT_AWS_LC_VERSION: ${{ inputs.aws_lc_version }}
+          INPUT_PQC: ${{ inputs.pqc && 'true' || 'false' }}
         run: |
           set -euo pipefail
           # 指定が無ければ versions/builds.tsv の最新 (OTP → AWS-LC の順にソート済み) を使う
+          want_pqc="${INPUT_PQC:-false}"
           otp_version="${INPUT_OTP_VERSION}"
           if [[ -z "${otp_version}" ]]; then
-            otp_version="$(awk -F'\t' '!/^[[:space:]]*(#|$)/ && NF >= 6 { v = $1 } END { print v }' versions/builds.tsv)"
+            otp_version="$(awk -F'\t' -v want_pqc="${want_pqc}" '
+              !/^[[:space:]]*(#|$)/ && NF >= 6 {
+                debug = (NF >= 9 && $9 == "true") ? "true" : "false"
+                row_pqc = (NF >= 10 && $10 == "true") ? "true" : "false"
+                if (debug == "false" && row_pqc == want_pqc) { v = $1 }
+              }
+              END { print v }' versions/builds.tsv)"
           fi
           aws_lc_version="${INPUT_AWS_LC_VERSION}"
           if [[ -z "${aws_lc_version}" ]]; then
-            aws_lc_version="$(awk -F'\t' -v otp="${otp_version}" '!/^[[:space:]]*(#|$)/ && NF >= 6 && $1 == otp { v = $2 } END { print v }' versions/builds.tsv)"
+            aws_lc_version="$(awk -F'\t' -v otp="${otp_version}" -v want_pqc="${want_pqc}" '
+              !/^[[:space:]]*(#|$)/ && NF >= 6 && $1 == otp {
+                debug = (NF >= 9 && $9 == "true") ? "true" : "false"
+                row_pqc = (NF >= 10 && $10 == "true") ? "true" : "false"
+                if (debug == "false" && row_pqc == want_pqc) { v = $2 }
+              }
+              END { print v }' versions/builds.tsv)"
           fi
           if [[ -z "${otp_version}" || -z "${aws_lc_version}" ]]; then
             echo "no builds are registered in versions/builds.tsv" >&2
             exit 1
           fi
-          printf 'test-action: Erlang/OTP %s with AWS-LC %s\n' "${otp_version}" "${aws_lc_version}"
+          printf 'test-action: Erlang/OTP %s with AWS-LC %s (pqc %s)\n' "${otp_version}" "${aws_lc_version}" "${want_pqc}"
           printf 'otp_version=%s\n' "${otp_version}" >> "${GITHUB_OUTPUT}"
           printf 'aws_lc_version=%s\n' "${aws_lc_version}" >> "${GITHUB_OUTPUT}"
 
@@ -95,12 +119,14 @@ jobs:
         with:
           otp-version: ${{ needs.versions.outputs.otp_version }}
           aws-lc-version: ${{ needs.versions.outputs.aws_lc_version }}
+          pqc: ${{ inputs.pqc && 'true' || 'false' }}
 
       - name: Install Erlang/OTP again
         uses: ./
         with:
           otp-version: ${{ needs.versions.outputs.otp_version }}
           aws-lc-version: ${{ needs.versions.outputs.aws_lc_version }}
+          pqc: ${{ inputs.pqc && 'true' || 'false' }}
 
       - name: Smoke test
         run: |
@@ -123,6 +149,19 @@ jobs:
           ERL
           erlc -o "${work_dir}" "${work_dir}/hello.erl"
           erl -noshell -pa "${work_dir}" -eval 'hello:main(), halt().'
+
+      - name: Smoke test PQC
+        if: inputs.pqc
+        run: |
+          set -euo pipefail
+          erl -noshell -eval '
+            {ok, _} = application:ensure_all_started(crypto),
+            Kems = crypto:supports(kems),
+            Pks = crypto:supports(public_keys),
+            [true = lists:member(Alg, Kems) || Alg <- [mlkem512, mlkem768, mlkem1024]],
+            [true = lists:member(Alg, Pks) || Alg <- [mldsa44, mldsa65, mldsa87]],
+            io:format("ML-KEM and ML-DSA are available~n"),
+            halt().'
 
   plt:
     name: Base PLT
@@ -147,6 +186,7 @@ jobs:
           otp-version: ${{ needs.versions.outputs.otp_version }}
           aws-lc-version: ${{ needs.versions.outputs.aws_lc_version }}
           use-cache: "true"
+          pqc: ${{ inputs.pqc && 'true' || 'false' }}
 
       - name: Smoke test the base PLT
         run: |
@@ -403,6 +443,65 @@ jobs:
           printf '%s\n' "${list_output}" | grep -Fq '29.1.1  v5.11.0'
           printf '%s\n' "${list_output}" | grep -Fq '29.1.1 debug  v5.11.0'
 
+      - name: Resolve the PQC build separately from the standard build
+        run: |
+          set -euo pipefail
+          work_dir="$(mktemp -d)"
+          manifest="${work_dir}/builds.tsv"
+          printf '# otp_version\taws_lc_version\ttarget\tasset\tsha256\tsource_ref\tplt_asset\tplt_sha256\tdebug\tpqc\n' > "${manifest}"
+          printf '29.1.1\tv5.11.0\tx86_64-unknown-linux-gnu\totp-x86_64-unknown-linux-gnu.tar.gz\taaa\tshiguredo/otp@abc\totp-x86_64-unknown-linux-gnu.iplt\tbbb\tfalse\tfalse\n' >> "${manifest}"
+          printf '29.1.1\tv5.11.0\tx86_64-unknown-linux-gnu\totp-x86_64-unknown-linux-gnu.tar.gz\taaa\tshiguredo/otp@pqc\totp-x86_64-unknown-linux-gnu.iplt\tbbb\tfalse\ttrue\n' >> "${manifest}"
+          printf '29.1.1\tv5.11.0\tx86_64-unknown-linux-gnu\totp-x86_64-unknown-linux-gnu-debug.tar.gz\tddd\tshiguredo/otp@pqc\totp-x86_64-unknown-linux-gnu.iplt\tbbb\ttrue\ttrue\n' >> "${manifest}"
+          printf '29.1.1\tv5.10.0\tx86_64-unknown-linux-gnu\totp-x86_64-unknown-linux-gnu.tar.gz\teee\tshiguredo/otp@abc\totp-x86_64-unknown-linux-gnu.iplt\tfff\tfalse\tfalse\n' >> "${manifest}"
+
+          resolve() {
+            env -u GITHUB_ACTIONS -u GITHUB_OUTPUT -u GITHUB_PATH -u RUNNER_TOOL_CACHE \
+              HOME="${work_dir}/home" \
+              SETUP_ERLANG_MANIFEST="${manifest}" \
+              INPUT_OTP_VERSION=29.1.1 \
+              INPUT_AWS_LC_VERSION=v5.11.0 \
+              INPUT_OTP_TARGET=x86_64-unknown-linux-gnu \
+              "$@" \
+              bash scripts/install.sh resolve
+          }
+
+          standard_output="$(resolve)"
+          printf '%s\n' "${standard_output}"
+          [[ "$(printf '%s\n' "${standard_output}" | sed -n 's/^pqc=//p')" == "false" ]]
+          [[ "$(printf '%s\n' "${standard_output}" | sed -n 's/^install_root=//p')" == "${work_dir}/home/.local/share/setup-erlang/29.1.1-aws-lc-v5.11.0" ]]
+
+          pqc_output="$(INPUT_PQC=true resolve)"
+          printf '%s\n' "${pqc_output}"
+          [[ "$(printf '%s\n' "${pqc_output}" | sed -n 's/^pqc=//p')" == "true" ]]
+          [[ "$(printf '%s\n' "${pqc_output}" | sed -n 's/^install_root=//p')" == "${work_dir}/home/.local/share/setup-erlang/29.1.1-aws-lc-v5.11.0-pqc" ]]
+
+          pqc_debug_output="$(INPUT_PQC=true INPUT_DEBUG=true resolve)"
+          printf '%s\n' "${pqc_debug_output}"
+          [[ "$(printf '%s\n' "${pqc_debug_output}" | sed -n 's/^install_root=//p')" == "${work_dir}/home/.local/share/setup-erlang/29.1.1-aws-lc-v5.11.0-pqc-debug" ]]
+          [[ "$(printf '%s\n' "${pqc_debug_output}" | sed -n 's/^plt_path=//p')" == "${work_dir}/home/.local/share/setup-erlang/29.1.1-aws-lc-v5.11.0-pqc-debug/plt/rebar3_29.1.1_iplt" ]]
+
+          if INPUT_PQC=true resolve INPUT_AWS_LC_VERSION=v5.10.0 >/dev/null 2>&1; then
+            echo "pqc resolve must fail when that AWS-LC version has no PQC row"
+            exit 1
+          fi
+
+          root="${work_dir}/root"
+          mkdir -p "${root}/29.1.1-aws-lc-v5.11.0" "${root}/29.1.1-aws-lc-v5.11.0-pqc"
+          bash scripts/install.sh use --root "${root}" 29.1.1 v5.11.0
+          [[ "$(readlink "${root}/current")" == "29.1.1-aws-lc-v5.11.0" ]]
+          bash scripts/install.sh use --root "${root}" --pqc 29.1.1 v5.11.0
+          [[ "$(readlink "${root}/current")" == "29.1.1-aws-lc-v5.11.0-pqc" ]]
+
+          list_output="$(
+            env -u GITHUB_ACTIONS -u GITHUB_OUTPUT -u GITHUB_PATH \
+              HOME="${work_dir}/home" \
+              SETUP_ERLANG_MANIFEST="${manifest}" \
+              bash scripts/install.sh list --root "${root}" --target x86_64-unknown-linux-gnu
+          )"
+          printf '%s\n' "${list_output}"
+          printf '%s\n' "${list_output}" | grep -Fq '29.1.1 pqc  v5.11.0'
+          printf '%s\n' "${list_output}" | grep -Fq '29.1.1 pqc debug  v5.11.0'
+
   local-install:
     name: Local install (${{ matrix.runner }})
     needs: versions
@@ -425,6 +524,7 @@ jobs:
         env:
           OTP_VERSION: ${{ needs.versions.outputs.otp_version }}
           AWS_LC_VERSION: ${{ needs.versions.outputs.aws_lc_version }}
+          INPUT_PQC: ${{ inputs.pqc && 'true' || 'false' }}
           LOCAL_HOME: ${{ runner.temp }}/setup-erlang-home
         run: |
           set -euo pipefail
@@ -435,13 +535,19 @@ jobs:
           }
           mkdir -p "${LOCAL_HOME}"
           root="${LOCAL_HOME}/.local/share/setup-erlang"
+          pqc_args=()
+          variant_suffix=""
+          if [[ "${INPUT_PQC}" == "true" ]]; then
+            pqc_args+=(--pqc)
+            variant_suffix="-pqc"
+          fi
 
           # GitHub Actions の環境変数を外して、ローカルのインストーラーとして実行する
-          run_local bash scripts/install.sh install "${OTP_VERSION}" "${AWS_LC_VERSION}"
+          run_local bash scripts/install.sh install "${pqc_args[@]}" "${OTP_VERSION}" "${AWS_LC_VERSION}"
 
           # current がインストールしたバージョンを指すこと
           test -L "${root}/current"
-          test "$(readlink "${root}/current")" = "${OTP_VERSION}-aws-lc-${AWS_LC_VERSION}"
+          test "$(readlink "${root}/current")" = "${OTP_VERSION}-aws-lc-${AWS_LC_VERSION}${variant_suffix}"
 
           # current 経由の erl が AWS-LC で動くこと
           output="$(PATH="${root}/current/bin:${PATH}" erl -noshell -eval '{ok, _} = application:ensure_all_started(crypto), [{_, _, VersionString} | _] = crypto:info_lib(), io:format("~s~n", [VersionString]), halt().')"
@@ -453,15 +559,25 @@ jobs:
               exit 1
               ;;
           esac
+          if [[ "${INPUT_PQC}" == "true" ]]; then
+            PATH="${root}/current/bin:${PATH}" erl -noshell -eval '
+              {ok, _} = application:ensure_all_started(crypto),
+              Kems = crypto:supports(kems),
+              Pks = crypto:supports(public_keys),
+              [true = lists:member(Alg, Kems) || Alg <- [mlkem512, mlkem768, mlkem1024]],
+              [true = lists:member(Alg, Pks) || Alg <- [mldsa44, mldsa65, mldsa87]],
+              halt().'
+            echo "ML-KEM and ML-DSA are available"
+          fi
 
           # 2 回目のインストールはダウンロードせずに成功すること
-          run_local bash scripts/install.sh install "${OTP_VERSION}" "${AWS_LC_VERSION}" > "${RUNNER_TEMP}/reinstall.log" 2>&1
+          run_local bash scripts/install.sh install "${pqc_args[@]}" "${OTP_VERSION}" "${AWS_LC_VERSION}" > "${RUNNER_TEMP}/reinstall.log" 2>&1
           grep -q 'is already installed' "${RUNNER_TEMP}/reinstall.log"
 
           # current を切り替えられること
-          bash scripts/install.sh use --root "${root}" "${OTP_VERSION}" "${AWS_LC_VERSION}"
-          test "$(readlink "${root}/current")" = "${OTP_VERSION}-aws-lc-${AWS_LC_VERSION}"
+          bash scripts/install.sh use --root "${root}" "${pqc_args[@]}" "${OTP_VERSION}" "${AWS_LC_VERSION}"
+          test "$(readlink "${root}/current")" = "${OTP_VERSION}-aws-lc-${AWS_LC_VERSION}${variant_suffix}"
 
           # インストール済みのバージョンが表示されること
           bash scripts/install.sh list --root "${root}" > "${RUNNER_TEMP}/list.log"
-          grep -Fq -- "* ${OTP_VERSION}-aws-lc-${AWS_LC_VERSION}" "${RUNNER_TEMP}/list.log"
+          grep -Fq -- "* ${OTP_VERSION}-aws-lc-${AWS_LC_VERSION}${variant_suffix}" "${RUNNER_TEMP}/list.log"

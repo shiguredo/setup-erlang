@@ -45,6 +45,12 @@ inputs:
       Any other value installs the release build
     required: false
     default: "false"
+  pqc:
+    description: >
+      Install the AWS-LC PQC build when "true". The PQC build enables ML-KEM and
+      ML-DSA in crypto. Any other value installs the standard build
+    required: false
+    default: "false"
 
 outputs:
   otp-version:
@@ -64,6 +70,9 @@ outputs:
   debug:
     description: '"true" when the debug build was installed'
     value: ${{ steps.install.outputs.debug }}
+  pqc:
+    description: '"true" when the PQC build was installed'
+    value: ${{ steps.install.outputs.pqc }}
 
 runs:
   using: composite
@@ -77,6 +86,7 @@ runs:
         INPUT_OTP_TARGET: ${{ inputs.otp-target }}
         INPUT_USE_PLT: ${{ inputs.use-plt }}
         INPUT_DEBUG: ${{ inputs.debug == 'true' && 'true' || 'false' }}
+        INPUT_PQC: ${{ inputs.pqc == 'true' && 'true' || 'false' }}
       run: bash "${GITHUB_ACTION_PATH}/scripts/install.sh" resolve
 
     - name: Restore Erlang/OTP cache
@@ -84,7 +94,7 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.resolve.outputs.install_root }}
-        key: setup-erlang-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.otp_version }}-${{ steps.resolve.outputs.aws_lc_version }}${{ steps.resolve.outputs.debug == 'true' && '-debug' || '' }}
+        key: setup-erlang-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.otp_version }}-${{ steps.resolve.outputs.aws_lc_version }}${{ steps.resolve.outputs.pqc == 'true' && '-pqc' || '' }}${{ steps.resolve.outputs.debug == 'true' && '-debug' || '' }}
 
     - name: Install Erlang/OTP
       id: install
@@ -95,4 +105,5 @@ runs:
         INPUT_OTP_TARGET: ${{ inputs.otp-target }}
         INPUT_USE_PLT: ${{ inputs.use-plt }}
         INPUT_DEBUG: ${{ inputs.debug == 'true' && 'true' || 'false' }}
+        INPUT_PQC: ${{ inputs.pqc == 'true' && 'true' || 'false' }}
       run: bash "${GITHUB_ACTION_PATH}/scripts/install.sh" install

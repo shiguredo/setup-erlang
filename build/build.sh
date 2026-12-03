@@ -29,10 +29,17 @@ set -euo pipefail
 # true のときデバッグ版を作る。それ以外は正式版
 DEBUG="${DEBUG:-false}"
 
+# true のとき AWS-LC PQC 対応ブランチから作る
+PQC="${PQC:-false}"
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
 SOURCE_REPOSITORY="${SOURCE_REPOSITORY:-shiguredo/otp}"
-SOURCE_TAG="${SOURCE_TAG:-aws-lc-OTP-${OTP_VERSION}}"
+if [[ "${PQC}" == "true" ]]; then
+    SOURCE_TAG="${SOURCE_TAG:-aws-lc-pqc-OTP-${OTP_VERSION}}"
+else
+    SOURCE_TAG="${SOURCE_TAG:-aws-lc-OTP-${OTP_VERSION}}"
+fi
 WORK_DIR="${WORK_DIR:-$(pwd)/work}"
 OUTPUT_DIR="${OUTPUT_DIR:-$(pwd)/out}"
 
@@ -262,6 +269,22 @@ verify_release() {
             ;;
     esac
     printf 'build-erlang: verified crypto backend %s at %s\n' "${version_string}" "${root_dir}"
+
+    if [[ "${PQC}" == "true" ]]; then
+        local pqc_output
+        if ! pqc_output="$(
+            "${erl_bin}" -noshell -eval '
+                {ok, _} = application:ensure_all_started(crypto),
+                Kems = crypto:supports(kems),
+                Pks = crypto:supports(public_keys),
+                [true = lists:member(Alg, Kems) || Alg <- [mlkem512, mlkem768, mlkem1024]],
+                [true = lists:member(Alg, Pks) || Alg <- [mldsa44, mldsa65, mldsa87]],
+                halt().' 2>&1
+        )"; then
+            die "the PQC build does not provide ML-KEM and ML-DSA: ${pqc_output}"
+        fi
+        printf 'build-erlang: verified ML-KEM and ML-DSA support\n'
+    fi
     verify_variant "${expected_root}"
 }
 
@@ -388,6 +411,10 @@ main() {
         true | false) ;;
         *) die "DEBUG must be true or false (got ${DEBUG})" ;;
     esac
+    case "${PQC}" in
+        true | false) ;;
+        *) die "PQC must be true or false (got ${PQC})" ;;
+    esac
     if [[ "${PLATFORM}" == 'Darwin' ]]; then
         [[ "$(uname -m)" == 'arm64' ]] || die "macOS builds require an arm64 host, got $(uname -m)"
         export COPYFILE_DISABLE=1
@@ -409,8 +436,8 @@ main() {
     fi
     PLT_NAME="otp-${TARGET}.iplt"
 
-    printf 'build-erlang: Erlang/OTP %s with AWS-LC %s for %s on %s (debug %s)\n' \
-        "${OTP_VERSION}" "${AWS_LC_VERSION}" "${TARGET}" "${PLATFORM}" "${DEBUG}"
+    printf 'build-erlang: Erlang/OTP %s with AWS-LC %s for %s on %s (debug %s, pqc %s)\n' \
+        "${OTP_VERSION}" "${AWS_LC_VERSION}" "${TARGET}" "${PLATFORM}" "${DEBUG}" "${PQC}"
     build_aws_lc
     build_otp
     package_release

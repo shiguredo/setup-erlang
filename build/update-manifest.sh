@@ -11,15 +11,23 @@
 # row of the same Erlang/OTP, AWS-LC, and target, which must already be in the
 # manifest. A missing debug column on an existing row means the release build.
 #
+# PQC=true writes the rows as the PQC variant and reads the source from
+# aws-lc-pqc-OTP-<version> instead of aws-lc-OTP-<version>.
+#
 set -euo pipefail
 
 : "${OTP_VERSION:?OTP_VERSION is required (example: 29.1.2)}"
 : "${AWS_LC_VERSION:?AWS_LC_VERSION is required (example: v5.12.0)}"
 
 DEBUG="${DEBUG:-false}"
+PQC="${PQC:-false}"
 SOURCE_REPOSITORY="${SOURCE_REPOSITORY:-shiguredo/otp}"
 SOURCE_REPOSITORY_URL="${SOURCE_REPOSITORY_URL:-https://github.com/${SOURCE_REPOSITORY}}"
-SOURCE_TAG="${SOURCE_TAG:-aws-lc-OTP-${OTP_VERSION}}"
+if [[ "${PQC}" == "true" ]]; then
+    SOURCE_TAG="${SOURCE_TAG:-aws-lc-pqc-OTP-${OTP_VERSION}}"
+else
+    SOURCE_TAG="${SOURCE_TAG:-aws-lc-OTP-${OTP_VERSION}}"
+fi
 ARTIFACTS_DIR="${ARTIFACTS_DIR:-artifacts}"
 MANIFEST_FILE="${MANIFEST_FILE:-versions/builds.tsv}"
 
@@ -31,6 +39,10 @@ die() {
 case "${DEBUG}" in
     true | false) ;;
     *) die "DEBUG must be true or false (got ${DEBUG})" ;;
+esac
+case "${PQC}" in
+    true | false) ;;
+    *) die "PQC must be true or false (got ${PQC})" ;;
 esac
 
 [[ -f "${MANIFEST_FILE}" ]] || die "manifest not found: ${MANIFEST_FILE}"
@@ -94,23 +106,29 @@ awk -v debug="${DEBUG}" '
         }
     }' "${ARTIFACTS_DIR}/SHA256SUMS" > "${parsed_assets}"
 
-header='# otp_version	aws_lc_version	target	asset	sha256	source_ref	plt_asset	plt_sha256	debug'
+header='# otp_version	aws_lc_version	target	asset	sha256	source_ref	plt_asset	plt_sha256	debug	pqc'
 tmp="$(mktemp)"
 {
     printf '%s\n' "${header}"
     {
-        awk -F'\t' -v otp="${OTP_VERSION}" -v aws_lc="${AWS_LC_VERSION}" -v debug="${DEBUG}" '
+        awk -F'\t' -v otp="${OTP_VERSION}" -v aws_lc="${AWS_LC_VERSION}" -v debug="${DEBUG}" -v pqc="${PQC}" '
             function row_debug() {
                 return (NF >= 9 && $9 == "true") ? "true" : "false"
             }
+            function row_pqc() {
+                return (NF >= 10 && $10 == "true") ? "true" : "false"
+            }
             /^[[:space:]]*(#|$)/ { next }
-            NF >= 6 && $1 == otp && $2 == aws_lc && row_debug() == debug { next }
+            NF >= 6 && $1 == otp && $2 == aws_lc && row_debug() == debug && row_pqc() == pqc { next }
             { print }
         ' "${MANIFEST_FILE}"
         awk -F'\t' -v otp="${OTP_VERSION}" -v aws_lc="${AWS_LC_VERSION}" -v source_ref="${source_ref}" \
-            -v debug="${DEBUG}" -v manifest="${MANIFEST_FILE}" -v parsed="${parsed_assets}" '
+            -v debug="${DEBUG}" -v pqc="${PQC}" -v manifest="${MANIFEST_FILE}" -v parsed="${parsed_assets}" '
             function row_debug() {
                 return (NF >= 9 && $9 == "true") ? "true" : "false"
+            }
+            function row_pqc() {
+                return (NF >= 10 && $10 == "true") ? "true" : "false"
             }
             FILENAME == parsed {
                 kind = $1
@@ -128,7 +146,7 @@ tmp="$(mktemp)"
                 next
             }
             FILENAME == manifest && ($0 ~ /^[[:space:]]*(#|$)/ || NF < 8) { next }
-            FILENAME == manifest && row_debug() == "false" {
+            FILENAME == manifest && row_debug() == "false" && row_pqc() == pqc {
                 release_plt[$1 SUBSEP $2 SUBSEP $3] = $7
                 release_plt_sha[$1 SUBSEP $2 SUBSEP $3] = $8
             }
@@ -154,15 +172,15 @@ tmp="$(mktemp)"
                         plt_file = plt[target]
                         plt_digest = plt_sha[target]
                     }
-                    printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", \
-                        otp, aws_lc, target, tarball[target], tarball_sha[target], source_ref, plt_file, plt_digest, debug
+                    printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", \
+                        otp, aws_lc, target, tarball[target], tarball_sha[target], source_ref, plt_file, plt_digest, debug, pqc
                 }
             }' "${parsed_assets}" "${MANIFEST_FILE}"
     } |
-        sort -t$'\t' -k1,1V -k2,2V -k3,3 -k9,9
+        sort -t$'\t' -k1,1V -k2,2V -k3,3 -k9,9 -k10,10
 } > "${tmp}"
 rm -f "${parsed_assets}"
 mv "${tmp}" "${MANIFEST_FILE}"
 
-printf 'update-manifest: updated %s for Erlang/OTP %s with AWS-LC %s (%s, debug %s)\n' \
-    "${MANIFEST_FILE}" "${OTP_VERSION}" "${AWS_LC_VERSION}" "${source_ref}" "${DEBUG}"
+printf 'update-manifest: updated %s for Erlang/OTP %s with AWS-LC %s (%s, debug %s, pqc %s)\n' \
+    "${MANIFEST_FILE}" "${OTP_VERSION}" "${AWS_LC_VERSION}" "${source_ref}" "${DEBUG}" "${PQC}"
