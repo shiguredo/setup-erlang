@@ -535,6 +535,8 @@ jobs:
           }
           mkdir -p "${LOCAL_HOME}"
           root="${LOCAL_HOME}/.local/share/setup-erlang"
+          # macOS の /bin/bash 3.2 では set -u のとき空配列の "${arr[@]}" 展開が
+          # unbound variable になるため、要素があるときだけ展開する形で渡す
           pqc_args=()
           variant_suffix=""
           if [[ "${INPUT_PQC}" == "true" ]]; then
@@ -543,7 +545,7 @@ jobs:
           fi
 
           # GitHub Actions の環境変数を外して、ローカルのインストーラーとして実行する
-          run_local bash scripts/install.sh install "${pqc_args[@]}" "${OTP_VERSION}" "${AWS_LC_VERSION}"
+          run_local bash scripts/install.sh install ${pqc_args[@]+"${pqc_args[@]}"} "${OTP_VERSION}" "${AWS_LC_VERSION}"
 
           # current がインストールしたバージョンを指すこと
           test -L "${root}/current"
@@ -571,11 +573,11 @@ jobs:
           fi
 
           # 2 回目のインストールはダウンロードせずに成功すること
-          run_local bash scripts/install.sh install "${pqc_args[@]}" "${OTP_VERSION}" "${AWS_LC_VERSION}" > "${RUNNER_TEMP}/reinstall.log" 2>&1
+          run_local bash scripts/install.sh install ${pqc_args[@]+"${pqc_args[@]}"} "${OTP_VERSION}" "${AWS_LC_VERSION}" > "${RUNNER_TEMP}/reinstall.log" 2>&1
           grep -q 'is already installed' "${RUNNER_TEMP}/reinstall.log"
 
           # current を切り替えられること
-          bash scripts/install.sh use --root "${root}" "${pqc_args[@]}" "${OTP_VERSION}" "${AWS_LC_VERSION}"
+          bash scripts/install.sh use --root "${root}" ${pqc_args[@]+"${pqc_args[@]}"} "${OTP_VERSION}" "${AWS_LC_VERSION}"
           test "$(readlink "${root}/current")" = "${OTP_VERSION}-aws-lc-${AWS_LC_VERSION}${variant_suffix}"
 
           # インストール済みのバージョンが表示されること
