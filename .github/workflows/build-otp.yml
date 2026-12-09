@@ -307,13 +307,15 @@ jobs:
               gh release edit "${release_tag}" --notes "${notes}"
             fi
           else
-            prerelease_args=()
+            # PQC は同じバージョンの派生リリースなので prerelease にせず、
+            # 通常版を Latest に保つ
+            latest_args=()
             if [[ "${PQC}" == "true" ]]; then
-              prerelease_args+=(--prerelease)
+              latest_args+=(--latest=false)
             fi
             gh release create "${release_tag}" "${files[@]}" "${upload_dir}/SHA256SUMS" \
               --title "${release_title}" \
-              --notes "${notes}" "${prerelease_args[@]}"
+              --notes "${notes}" "${latest_args[@]}"
           fi
 
       - name: Update manifest
