@@ -602,16 +602,54 @@ glibc ${GLIBC_REQUIRED_MAJOR}.${GLIBC_REQUIRED_MINOR} or newer is required (Ubun
         local pqc_output
         if ! pqc_output="$(
             "${erl_bin}" -noshell -eval '
-                {ok, _} = application:ensure_all_started(crypto),
-                Kems = crypto:supports(kems),
-                Pks = crypto:supports(public_keys),
-                [true = lists:member(Alg, Kems) || Alg <- [mlkem512, mlkem768, mlkem1024]],
-                [true = lists:member(Alg, Pks) || Alg <- [mldsa44, mldsa65, mldsa87]],
-                halt().' 2>&1
+                try
+                    {ok, _} = application:ensure_all_started(crypto),
+                    Kems = [{mlkem512, 800, 1632, 768},
+                            {mlkem768, 1184, 2400, 1088},
+                            {mlkem1024, 1568, 3168, 1568}],
+                    [begin
+                         true = lists:member(Alg, crypto:supports(kems)),
+                         {Pub, Priv} = crypto:generate_key(Alg, []),
+                         PubSize = byte_size(Pub),
+                         PrivSize = byte_size(Priv),
+                         {Secret, Encap} = crypto:encapsulate_key(Alg, Pub),
+                         EncapSize = byte_size(Encap),
+                         32 = byte_size(Secret),
+                         Secret = crypto:decapsulate_key(Alg, Priv, Encap)
+                     end
+                     || {Alg, PubSize, PrivSize, EncapSize} <- Kems],
+                    Dsas = [{mldsa44, 1312, 2560, 2420},
+                            {mldsa65, 1952, 4032, 3309},
+                            {mldsa87, 2592, 4896, 4627}],
+                    [begin
+                         true = lists:member(Alg, crypto:supports(public_keys)),
+                         {Pub, Priv} = crypto:generate_key(Alg, []),
+                         PubSize = byte_size(Pub),
+                         PrivSize = byte_size(Priv),
+                         Msg = <<"pqc">>,
+                         Seed = crypto:strong_rand_bytes(32),
+                         {SeedPub, SeedPriv} = crypto:generate_key(Alg, [], {seed, Seed}),
+                         PubSize = byte_size(SeedPub),
+                         PrivSize = byte_size(SeedPriv),
+                         Ctx = [{context_string, <<"ctx">>}],
+                         Sig = crypto:sign(Alg, none, Msg, {expandedkey, Priv}, Ctx),
+                         SigSize = byte_size(Sig),
+                         true = crypto:verify(Alg, none, Msg, Sig, Pub, Ctx),
+                         SeedSig = crypto:sign(Alg, none, Msg, {seed, Seed}, Ctx),
+                         SigSize = byte_size(SeedSig),
+                         true = crypto:verify(Alg, none, Msg, SeedSig, SeedPub, Ctx)
+                     end
+                     || {Alg, PubSize, PrivSize, SigSize} <- Dsas],
+                    halt(0)
+                catch
+                    Class:Reason ->
+                        io:format(standard_error, "~p:~p~n", [Class, Reason]),
+                        halt(1)
+                end.' 2>&1
         )"; then
-            die "the PQC build does not provide ML-KEM and ML-DSA: ${pqc_output}"
+            die "the PQC build failed the ML-KEM and ML-DSA self-test: ${pqc_output}"
         fi
-        printf 'setup-erlang: ML-KEM and ML-DSA are available\n'
+        printf 'setup-erlang: ML-KEM and ML-DSA operations work\n'
     fi
 }
 

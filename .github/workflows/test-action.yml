@@ -150,18 +150,9 @@ jobs:
           erlc -o "${work_dir}" "${work_dir}/hello.erl"
           erl -noshell -pa "${work_dir}" -eval 'hello:main(), halt().'
 
-      - name: Smoke test PQC
+      - name: Test PQC
         if: inputs.pqc
-        run: |
-          set -euo pipefail
-          erl -noshell -eval '
-            {ok, _} = application:ensure_all_started(crypto),
-            Kems = crypto:supports(kems),
-            Pks = crypto:supports(public_keys),
-            [true = lists:member(Alg, Kems) || Alg <- [mlkem512, mlkem768, mlkem1024]],
-            [true = lists:member(Alg, Pks) || Alg <- [mldsa44, mldsa65, mldsa87]],
-            io:format("ML-KEM and ML-DSA are available~n"),
-            halt().'
+        run: escript scripts/test-pqc.escript
 
   plt:
     name: Base PLT
@@ -562,14 +553,7 @@ jobs:
               ;;
           esac
           if [[ "${INPUT_PQC}" == "true" ]]; then
-            PATH="${root}/current/bin:${PATH}" erl -noshell -eval '
-              {ok, _} = application:ensure_all_started(crypto),
-              Kems = crypto:supports(kems),
-              Pks = crypto:supports(public_keys),
-              [true = lists:member(Alg, Kems) || Alg <- [mlkem512, mlkem768, mlkem1024]],
-              [true = lists:member(Alg, Pks) || Alg <- [mldsa44, mldsa65, mldsa87]],
-              halt().'
-            echo "ML-KEM and ML-DSA are available"
+            PATH="${root}/current/bin:${PATH}" escript scripts/test-pqc.escript
           fi
 
           # 2 回目のインストールはダウンロードせずに成功すること

@@ -271,19 +271,14 @@ verify_release() {
     printf 'build-erlang: verified crypto backend %s at %s\n' "${version_string}" "${root_dir}"
 
     if [[ "${PQC}" == "true" ]]; then
+        local pqc_test="${SCRIPT_DIR}/../scripts/test-pqc.escript"
+        [[ -f "${pqc_test}" ]] || die "the PQC test script is not found: ${pqc_test}"
         local pqc_output
-        if ! pqc_output="$(
-            "${erl_bin}" -noshell -eval '
-                {ok, _} = application:ensure_all_started(crypto),
-                Kems = crypto:supports(kems),
-                Pks = crypto:supports(public_keys),
-                [true = lists:member(Alg, Kems) || Alg <- [mlkem512, mlkem768, mlkem1024]],
-                [true = lists:member(Alg, Pks) || Alg <- [mldsa44, mldsa65, mldsa87]],
-                halt().' 2>&1
-        )"; then
-            die "the PQC build does not provide ML-KEM and ML-DSA: ${pqc_output}"
+        if ! pqc_output="$("${expected_root}/bin/escript" "${pqc_test}" 2>&1)"; then
+            die "the PQC build failed the ML-KEM and ML-DSA test: ${pqc_output}"
         fi
-        printf 'build-erlang: verified ML-KEM and ML-DSA support\n'
+        printf '%s\n' "${pqc_output}"
+        printf 'build-erlang: verified ML-KEM and ML-DSA operations\n'
     fi
     verify_variant "${expected_root}"
 }
